@@ -1,0 +1,5 @@
+# Standard line endings
+* text=auto eol=lf
+
+# Preserve original scientific datasets
+*.csv -text

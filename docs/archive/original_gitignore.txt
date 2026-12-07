@@ -1,0 +1,16 @@
+# PySCF-related files to be ignored
+*.chk
+
+# Figures should be ignored (in general)
+*.png
+*.jpg
+*.jpeg
+
+# Latex-related files to be ignored
+*.aux
+*.log
+*.out
+*.pdf
+*Notes.bib
+*~
+*auto/

@@ -1,0 +1,12 @@
+{
+  "benchmarks/atoms/data/reference/fits_data.csv": "b677b16fdaccca09b72d9fbdc8f57686edd73dfc4e5ca77ec033b145a784113e",
+  "benchmarks/atoms/data/reference/raw_data.csv": "7ee439345a06d0db409392768912d884be9324a51b442bbdea09b12c6af62335",
+  "benchmarks/atoms/data/reference/ionization_data.csv": "ce2fedd3de73d4a42fc0e480155f96c2a59c412230e48736d9d290bcadc1dd80",
+  "benchmarks/molecules/data/reference/FM_DFT_data.csv": "5fb3c0e60edf234fa96fe27688f13d89e1cd43921bf82c463f0aff3e4e1e5c88",
+  "benchmarks/molecules/data/reference/raw_data.csv": "555eee87f1f927c1374aad4fd20a5895671f961fb5e6950aac79f1f931cf0aa0",
+  "benchmarks/molecules/data/reference/FM_HF_data.csv": "114681341679053079157d899895a8deaa44199c6eca4460bf7f8e001be3614e",
+  "benchmarks/molecules/data/reference/sorted_raw_data.csv": "b0abe368cfc02f5e51b6fb96e7a300a90d3e3b9adf3af7157b3bda5b9231145f",
+  "crystals/monoatomic/data/reference/convergence/C_Lx0.90_Q0_S0_psd-gth-pbe_ecp-None.csv": "2ea95cc549075e536a5dbb989510c2589a3450fdd5f7225fc51ff02bbc9f2892",
+  "crystals/monoatomic/data/reference/convergence/C_Lx1.00_Q0_S0_psd-gth-pbe_ecp-None.csv": "3b6507ea4729d112b1b92b44c028a87cad24cbfbc6653e051b2f0ba1a7e61125",
+  "crystals/monoatomic/data/reference/convergence/C_Lx1.10_Q0_S0_psd-gth-pbe_ecp-None.csv": "e40a647f82b10076b0a6719497c346a99183dd2281a77b917f958a8bde6c9dc9"
+}

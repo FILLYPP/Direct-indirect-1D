@@ -1,0 +1,22 @@
+# Python and local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+# Generated calculations and figures
+**/outputs/
+*.chk
+# LaTeX auxiliary files
+*.aux
+*.log
+*.out
+*.bbl
+*.blg
+*.synctex.gz
+*~
+# Local editor / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

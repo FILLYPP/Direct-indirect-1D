@@ -1,0 +1,7 @@
+# Dependency list; historical PySCF version is unknown.
+numpy
+pandas
+scipy
+matplotlib
+seaborn
+pyscf
