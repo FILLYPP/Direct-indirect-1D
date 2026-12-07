@@ -1,84 +1,98 @@
+"""Compare atomic first ionization energies against NIST ASD v5.12.
+
+By default, analyze the archived results, not newly generated fits.
+This comparison does not validate the underlying CBS extrapolation.
+"""
+import argparse
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
+
 ROOT = Path(__file__).resolve().parent
-REFERENCE = ROOT / "data" / "reference"
-OUTPUT = ROOT / "outputs"
-
-def input_csv(name):
-    generated = OUTPUT / "data" / name
-    return generated if generated.is_file() else REFERENCE / name
-
-
-from pandas import read_csv
-from matplotlib.pyplot import subplots, tight_layout, show, savefig, clf, plot
-from seaborn import stripplot
+REFERENCE = ROOT / "data" / "reference" / "ionization_data.csv"
+NIST = ROOT / "data" / "experimental" / "nist_ionization.csv"
+OUTPUT = ROOT / "outputs" / "ionization_benchmark"
+METHODS = ["RHF", "UHF", "RKS_pbe", "UKS_pbe", "RKS_pbe0", "UKS_pbe0",
+           "RKS_b3lyp", "UKS_b3lyp"]
+ENERGIES = {"CBS": "ionizE_cbs", "largest_basis": "ionizE_largeb"}
 
 
-# Get the ionization data
+def compare(calculated, reference):
+    required = ["atom", "method", *ENERGIES.values()]
+    missing = set(required) - set(calculated.columns)
+    if missing:
+        raise ValueError(f"Missing columns: {sorted(missing)}")
+    if calculated.duplicated(["atom", "method"]).any():
+        raise ValueError("Duplicate atom/method pairs")
+    if reference.duplicated("atom").any():
+        raise ValueError("Duplicate experimental atoms")
+    merged = calculated[required].merge(reference, on="atom", how="left", validate="many_to_one")
+    if merged["ionization_ev"].isna().any():
+        raise ValueError("Missing experimental reference for: " + ", ".join(
+            sorted(merged.loc[merged.ionization_ev.isna(), "atom"].unique())))
+    if not np.isfinite(merged[[*ENERGIES.values(), "ionization_ev"]].to_numpy(dtype=float)).all():
+        raise ValueError("Non-finite ionization energies")
+    if (merged.ionization_ev <= 0).any():
+        raise ValueError("Non-positive experimental energy")
+    results = []
+    for label, column in ENERGIES.items():
+        table = merged[["atom", "atomic_number", "method", "ionization_ev", column]].copy()
+        table = table.rename(columns={column: "calculated_ev", "ionization_ev": "reference_ev"})
+        table["estimate"] = label
+        table["error_ev"] = table.calculated_ev - table.reference_ev
+        table["absolute_error_ev"] = table.error_ev.abs()
+        table["relative_error_percent"] = 100 * table.error_ev / table.reference_ev
+        results.append(table)
+    return pd.concat(results, ignore_index=True).sort_values(["estimate", "method", "atomic_number"])
+
+
+def summarize(errors):
+    return (errors.groupby(["estimate", "method"], sort=True)
+            .agg(n_atoms=("atom", "size"), bias_ev=("error_ev", "mean"),
+                 mae_ev=("absolute_error_ev", "mean"),
+                 rmse_ev=("error_ev", lambda x: np.sqrt(np.mean(x**2))),
+                 max_abs_error_ev=("absolute_error_ev", "max"))
+            .reset_index())
+
+
+def plot_errors(errors, output):
+    import matplotlib.pyplot as plt
+    methods = [m for m in METHODS if m in set(errors.method)]
+    methods += sorted(set(errors.method) - set(methods))
+    for label in ENERGIES:
+        subset = errors[errors.estimate == label]
+        table = subset.pivot(index="atomic_number", columns="method", values="error_ev")
+        atoms = subset.drop_duplicates("atomic_number").set_index("atomic_number").atom
+        fig, ax = plt.subplots(figsize=(10, 5), constrained_layout=True)
+        for method in methods:
+            if method in table:
+                ax.plot(table.index, table[method], marker="o", markersize=3, linewidth=1, label=method)
+        ax.axhline(0, color="0.35", linestyle="--", linewidth=1)
+        ax.set_xticks(table.index, atoms.reindex(table.index))
+        ax.set_xlabel("Element")
+        ax.set_ylabel("Calculated - NIST (eV)")
+        ax.set_title(f"First ionization energy errors: {label}")
+        ax.legend(ncol=2, fontsize=8)
+        fig.savefig(output / f"errors_{label}.png", dpi=300)
+        plt.close(fig)
 
 
 def main():
-    (OUTPUT / "data").mkdir(parents=True, exist_ok=True)
-    (OUTPUT / "figures").mkdir(parents=True, exist_ok=True)
-    df_ion = read_csv(input_csv("ionization_data.csv"))
-    print(df_ion)
-
-    # Experimental ionization energies (from NIST database)
-    exp_ionization = {'Li':5.613747332741696, 'Be':9.160976191281406, 'B':8.725568145051852, 'C':11.518296856499546, 'N':14.5876905848952, 'O':13.912786585243111, 'F':17.46351506616611, 'Ne':21.357354457192287}
-
-    # Historical tables contain more elements than the embedded experimental reference.
-    excluded = sorted(set(df_ion['atom']) - set(exp_ionization))
-    if excluded:
-        print(f"Skipping atoms without embedded experimental references: {excluded}")
-    df_ion = df_ion[df_ion['atom'].isin(exp_ionization)].copy()
-
-    # Subtracts experimental ionization energies to the theoretical values
-    ls_tmp = [ exp_ionization[a] for a in df_ion['atom'].to_list() ]
-    df_ion['delta_ionizE_cbs'] = df_ion['ionizE_cbs'] - ls_tmp
-    df_ion['percent_ionizE_cbs'] = 100*df_ion['ionizE_cbs']/ls_tmp
-    df_ion['delta_ionizE_largeb'] = df_ion['ionizE_largeb'] - ls_tmp
-    df_ion['percent_ionizE_largeb'] = 100*df_ion['ionizE_largeb']/ls_tmp
-
-
-    print(exp_ionization)
-    print(df_ion)
-
-    methods_order=['RHF','UHF','RKS_pbe','UKS_pbe','RKS_pbe0','UKS_pbe0','RKS_b3lyp','UKS_b3lyp']
-    atoms_order=['Li','Be','B','C','N','O','F','Ne']
-
-    fig, ax = subplots(2,1)
-    stripplot(data=df_ion,x='delta_ionizE_cbs',y='method',order=methods_order,hue='atom',hue_order=atoms_order,ax=ax[0],jitter=False)
-    stripplot(data=df_ion,x='delta_ionizE_largeb',y='method',order=methods_order,hue='atom',hue_order=atoms_order,ax=ax[1],jitter=False)
-    ax[0].set_xlabel('$E_{ion}^{th} - E_{ion}^{exp}$ (eV) from extrapolation to CBS limit')
-    ax[1].set_xlabel('$E_{ion}^{th} - E_{ion}^{exp}$ (eV) from largest basis sets')
-
-    # Saves figure
-    tight_layout()
-    savefig(OUTPUT / "figures" / "ionization_Ens.png")
-
-    clf()
-    fig, ax = subplots(2,2,sharey=True,figsize=(10,5))
-    stripplot(data=df_ion,x='percent_ionizE_cbs',y='method',order=methods_order,hue='atom',hue_order=atoms_order,ax=ax[0,0],jitter=0.2)
-    stripplot(data=df_ion,x='percent_ionizE_cbs',y='method',order=methods_order,hue='atom',hue_order=atoms_order,ax=ax[0,1],jitter=0.2)
-    stripplot(data=df_ion,x='percent_ionizE_largeb',y='method',order=methods_order,hue='atom',hue_order=atoms_order,ax=ax[1,0],jitter=0.2)
-    stripplot(data=df_ion,x='percent_ionizE_largeb',y='method',order=methods_order,hue='atom',hue_order=atoms_order,ax=ax[1,1],jitter=0.2)
-    ax[0,0].plot([100,100],[0,7],'--',c='gray')
-    ax[0,1].plot([100,100],[0,7],'--',c='gray')
-    ax[1,0].plot([100,100],[0,7],'--',c='gray')
-    ax[1,1].plot([100,100],[0,7],'--',c='gray')
-    ax[0,0].set_xlabel('$E_{ion}^{th}$ as % of $E_{ion}^{exp}$ from extrapolation to CBS limit')
-    ax[0,1].set_xlabel('$E_{ion}^{th}$ as % of $E_{ion}^{exp}$ from extrapolation to CBS limit (ZOOM)')
-    ax[0,1].set_xlim([97,102])
-    ax[1,0].set_xlabel('$E_{ion}^{th}$ as % of $E_{ion}^{exp}$ from largest basis sets')
-    ax[1,1].set_xlabel('$E_{ion}^{th}$ as % of $E_{ion}^{exp}$ from largest basis sets (ZOOM)')
-    ax[1,1].set_xlim([97,102])
-    ax[0,1].get_legend().remove()
-    ax[1,0].get_legend().remove()
-    ax[1,1].get_legend().remove()
-
-    # Saves figure
-    tight_layout()
-    savefig(OUTPUT / "figures" / "ionization_Ens_percent.png")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path, default=REFERENCE, help="Ionization CSV; default: historical archive")
+    parser.add_argument("--output", type=Path, default=OUTPUT)
+    args = parser.parse_args()
+    errors = compare(pd.read_csv(args.input), pd.read_csv(NIST))
+    summary = summarize(errors)
+    args.output.mkdir(parents=True, exist_ok=True)
+    errors.to_csv(args.output / "errors.csv", index=False)
+    summary.to_csv(args.output / "metrics.csv", index=False)
+    plot_errors(errors, args.output)
+    (args.output / "provenance.txt").write_text(f"Input: {args.input.resolve()}\nReference: NIST ASD v5.12\nHistorical CBS fits are not validated by this comparison.\n", encoding="utf-8")
+    print(f"Input: {args.input}")
+    print(summary.to_string(index=False, float_format=lambda x: f"{x:.6f}"))
+    print(f"Saved to {args.output}")
 
 
 if __name__ == "__main__":
