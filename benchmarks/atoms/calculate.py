@@ -3,6 +3,11 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
+import os
+import tempfile
+import time
+from contextlib import contextmanager
 import json
 import math
 import platform
@@ -126,6 +131,7 @@ def parse_args(argv=None):
     p.add_argument('--max-cycle', type=int, default=150)
     p.add_argument('--threads', type=int, default=2)
     p.add_argument('--run-name', default=None)
+    p.add_argument('--resume', action='store_true', help='Resume a checkpoint-enabled run with identical settings')
     args = p.parse_args(argv)
     if args.all_atoms:
         args.atoms = list(ATOMS)
@@ -136,7 +142,155 @@ def parse_args(argv=None):
         p.error('Invalid numerical settings')
     if args.run_name is not None and (not args.run_name or not all(c.isascii() and (c.isalnum() or c in '_-') for c in args.run_name)):
         p.error('Run name must contain ASCII letters, numbers, underscores or hyphens')
+    if args.resume and args.run_name is None:
+        p.error('--resume requires --run-name')
     return args
+
+
+CHECKPOINT_VERSION = 1
+CASE_FIELDS = ('atom', 'charge', 'basis', 'method')
+
+
+def atomic_write(path, writer):
+    """Publish a complete file or leave its previous version untouched."""
+    path = Path(path)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', newline='',
+                                         dir=path.parent, delete=False) as handle:
+            tmp = Path(handle.name)
+            writer(handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def write_json(path, value):
+    atomic_write(path, lambda f: json.dump(value, f, indent=2, allow_nan=False))
+
+
+def write_csv(path, fields, rows):
+    def writer(f):
+        csv_writer = csv.DictWriter(f, fieldnames=fields, lineterminator='\n')
+        csv_writer.writeheader()
+        csv_writer.writerows(rows)
+    atomic_write(path, writer)
+
+
+@contextmanager
+def run_lock(out):
+    """Prevent two processes from updating a run; OS releases lock on exit."""
+    with (out / '.run.lock').open('a+b') as f:
+        if f.seek(0, os.SEEK_END) == 0:
+            f.write(b'0')
+            f.flush()
+        f.seek(0)
+        if os.name == 'nt':
+            import msvcrt
+            try:
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise RuntimeError('Run is locked by another process') from exc
+            try:
+                yield
+            finally:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise RuntimeError('Run is locked by another process') from exc
+            try:
+                yield
+            finally:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+def configuration(args, versions):
+    settings = {k: v for k, v in vars(args).items() if k not in ('resume', 'run_name', 'all_atoms')}
+    # Normalize line endings so Windows and Linux checkouts of the same code agree.
+    source = Path(__file__).read_text(encoding='utf-8').encode('utf-8')
+    payload = dict(checkpoint_version=CHECKPOINT_VERSION, settings=settings,
+                   software=versions, code_sha256=hashlib.sha256(source).hexdigest())
+    raw = json.dumps(payload, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
+    return payload, hashlib.sha256(raw).hexdigest()
+
+
+def init_checkpoint(out, payload, fingerprint, resume):
+    metadata_path = out / 'metadata.json'
+    checkpoint_dir = out / 'checkpoints'
+    if resume:
+        if not metadata_path.is_file() or not checkpoint_dir.is_dir():
+            raise ValueError('No checkpoint-enabled run found. Keep legacy CSV files; use a new run name.')
+        metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+        if metadata.get('configuration_id') != fingerprint or metadata.get('configuration') != payload:
+            raise ValueError('Resume refused: settings, software or code differ from the original run.')
+    else:
+        checkpoint_dir.mkdir()
+        write_json(metadata_path, dict(configuration_id=fingerprint, configuration=payload,
+                                       settings=payload['settings'], **payload['software'],
+                                       started_utc=datetime.now(timezone.utc).isoformat()))
+    return checkpoint_dir
+
+
+def load_checkpoints(checkpoint_dir, cases, fingerprint):
+    saved = {}
+    for path in sorted(checkpoint_dir.glob('case_*.json')):
+        data = json.loads(path.read_text(encoding='utf-8'))
+        i = data.get('index')
+        if (type(i) is not int or not 0 <= i < len(cases) or i in saved
+                or path.name != f'case_{i:06d}.json'
+                or data.get('configuration_id') != fingerprint
+                or data.get('case') != list(cases[i])):
+            raise ValueError(f'Invalid checkpoint identity: {path}')
+        rows = data.get('rows')
+        elapsed = data.get('elapsed_seconds')
+        if (not isinstance(rows, list) or not rows
+                or not isinstance(elapsed, (int, float)) or not math.isfinite(elapsed) or elapsed < 0
+                or any(not isinstance(r, dict) or set(r) != set(FIELDS)
+                       or tuple(r[k] for k in CASE_FIELDS) != cases[i] for r in rows)):
+            raise ValueError(f'Invalid checkpoint contents: {path}')
+        saved[i] = data
+    return saved
+
+
+def export_results(out, saved):
+    ordered = [saved[i] for i in sorted(saved)]
+    best = [choose_result(d['rows']) for d in ordered]
+    write_csv(out / 'energies.csv', FIELDS, best)
+    write_csv(out / 'attempts.csv', FIELDS, (r for d in ordered for r in d['rows']))
+    write_csv(out / 'timing.csv', (*CASE_FIELDS, 'elapsed_seconds', 'status'),
+              (dict(zip(CASE_FIELDS, d['case']), elapsed_seconds=d['elapsed_seconds'], status=b['status'])
+               for d, b in zip(ordered, best)))
+
+
+def run_cases(out, checkpoint_dir, cases, fingerprint, evaluate):
+    saved = load_checkpoints(checkpoint_dir, cases, fingerprint)
+    # CSVs are derived views, rebuilt even if a prior process stopped during export.
+    export_results(out, saved)
+    print(f'Recovered {len(saved)}/{len(cases)} finalized cases', flush=True)
+    for i, case in enumerate(cases):
+        if i in saved:
+            continue
+        start = time.perf_counter()
+        rows = evaluate(*case)
+        best = choose_result(rows)
+        elapsed = time.perf_counter() - start
+        data = dict(index=i, case=list(case), configuration_id=fingerprint,
+                    elapsed_seconds=elapsed, rows=rows)
+        write_json(checkpoint_dir / f'case_{i:06d}.json', data)
+        saved[i] = data
+        export_results(out, saved)
+        print(f'[{len(saved)}/{len(cases)}] {case} {best["solver"]}: {best["status"]}, '
+              f'E={best["energy_hartree"]}, S2={best["s2"]}, {elapsed:.2f}s', flush=True)
+    failures = sum(choose_result(d['rows'])['status'] != 'converged' for d in saved.values())
+    print(f'Saved to {out}; failed cases: {failures}/{len(cases)}', flush=True)
+    return int(failures > 0)
 
 
 def main(argv=None):
@@ -150,25 +304,30 @@ def main(argv=None):
     hartree_ev = physical_constants['Hartree energy in eV'][0]
     run_name = args.run_name or datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     out = OUTPUT / run_name
-    out.mkdir(parents=True, exist_ok=False)
-    metadata = dict(settings=vars(args), python=sys.version, platform=platform.platform(),
-                    pyscf=pyscf.__version__, numpy=numpy.__version__, scipy=scipy.__version__,
-                    hartree_to_ev=hartree_ev, started_utc=datetime.now(timezone.utc).isoformat())
-    (out / 'metadata.json').write_text(json.dumps(metadata, indent=2), encoding='utf-8')
+    versions = dict(python=sys.version, platform=platform.platform(), pyscf=pyscf.__version__,
+                    numpy=numpy.__version__, scipy=scipy.__version__, hartree_to_ev=hartree_ev)
+    payload, fingerprint = configuration(args, versions)
     cases = list(product(args.atoms, (0, 1), args.bases, args.methods))
-    failures = 0
-    with (out/'attempts.csv').open('w', newline='', encoding='utf-8') as af, (out/'energies.csv').open('w', newline='', encoding='utf-8') as ef:
-        attempts, energies = csv.DictWriter(af, fieldnames=FIELDS), csv.DictWriter(ef, fieldnames=FIELDS)
-        attempts.writeheader(); energies.writeheader()
-        for i, case in enumerate(cases, 1):
-            rows = evaluate_case(*case, args, gto, scf, dft, hartree_ev)
-            best = choose_result(rows)
-            attempts.writerows(rows); energies.writerow(best)
-            af.flush(); ef.flush()
-            failures += best['status'] != 'converged'
-            print(f'[{i}/{len(cases)}] {case} {best["solver"]}: {best["status"]}, E={best["energy_hartree"]}, S2={best["s2"]}', flush=True)
-    print(f'Saved to {out}; failed cases: {failures}/{len(cases)}')
-    return int(failures > 0)
+    try:
+        if args.resume:
+            if not out.is_dir():
+                raise ValueError(f'Run not found: {out}')
+        else:
+            out.mkdir(parents=True, exist_ok=False)
+        with run_lock(out):
+            checkpoint_dir = init_checkpoint(out, payload, fingerprint, args.resume)
+            return run_cases(out, checkpoint_dir, cases, fingerprint,
+                             lambda *case: evaluate_case(*case, args, gto, scf, dft, hartree_ev))
+    except KeyboardInterrupt:
+        print(f'\nInterrupted. Finalized checkpoints preserved in {out}. '
+              'Repeat the same command with --resume; the active case may need to be repeated.', file=sys.stderr)
+        return 130
+    except FileExistsError:
+        print(f'Run already exists: {out}. Use --resume for a checkpoint-enabled run or choose a new name.', file=sys.stderr)
+        return 2
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f'Run stopped: {exc}', file=sys.stderr)
+        return 2
 
 
 if __name__ == '__main__':
