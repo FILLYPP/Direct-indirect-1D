@@ -1,0 +1,9 @@
+ benchmarks/atoms/ionization.py      | 187 [32m+++++++++++++++++++++++++++++[m[31m-------[m
+ benchmarks/atoms/plot_ionization.py |  80 [32m++++++++++++[m[31m---[m
+ benchmarks/atoms/run_benchmark.py   | 167 [32m++++++++++++++++++++++++++++++++[m
+ docs/atomic_benchmark_step5.md      |  66 [32m+++++++++++++[m
+ docs/atomic_benchmark_step6.md      |  35 [32m+++++++[m
+ tests/test_archive.py               |   2 [32m+[m[31m-[m
+ tests/test_atomic_ionization.py     | 107 [32m+++++++++++++++++++++[m
+ tests/test_atomic_pipeline.py       |  66 [32m+++++++++++++[m
+ 8 files changed, 662 insertions(+), 48 deletions(-)
