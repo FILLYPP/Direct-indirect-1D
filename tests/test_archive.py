@@ -18,7 +18,7 @@ class ArchiveTests(unittest.TestCase):
 
     def test_script_syntax(self):
         scripts = list((ROOT / 'benchmarks').rglob('*.py')) + list((ROOT / 'crystals').rglob('*.py'))
-        self.assertEqual(len(scripts), 18)
+        self.assertEqual(len(scripts), 22)
         for script in scripts:
             with self.subTest(file=script.name):
                 ast.parse(script.read_text(encoding='utf-8'), filename=str(script))

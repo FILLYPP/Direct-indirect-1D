@@ -1,0 +1,7 @@
+# Molecular equilibrium analysis
+
+Use only neutral ground-spin H2, CO, O2 scans around equilibrium. The analysis reads finalized SCF and FCI CSV inventories, checks compatible run protocols within each calculation kind, records input hashes, and never executes SCF. The FCI metadata hash is checked; SCF inventory is checked but original SCF checkpoints are not revalidated here. Do not combine different versions or guess policies. Duplicate geometries across runs must agree within 1e-8 Ha.
+
+A quartic least-squares fit over seven local points estimates the interior equilibrium distance and curvature. Cubic (five points) and quadratic (three points) fits quantify numerical fit sensitivity, not experimental uncertainties. A boundary minimum is reported as unavailable, not extrapolated. Harmonic wavenumbers use isotopologue masses and SI curvature conversion. References are Huber and Herzberg constants in NIST Chemistry WebBook (H2 CAS 1333-74-0, CO 630-08-0, O2 7782-44-7); see script for values. The method does not calculate D_e, BSSE, analytic gradients or frequencies. Near-equilibrium FCI is restricted to H2.
+
+After extending the O2 HF mesh, pass all four SCF run names and the H2 FCI equilibrium run to analyze_equilibrium.py. Output includes fit estimates, sensitivity, original curve points, input hashes and three relative energy plots in PNG and PDF. Choose a new output directory for every analysis.
